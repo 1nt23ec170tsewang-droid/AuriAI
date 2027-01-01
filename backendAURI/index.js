@@ -527,6 +527,12 @@ const sanitizeInput = (val) => {
   return String(val).trim();
 };
 
+const titleCaseName = (value) => String(value || '')
+  .trim()
+  .replace(/\s+/g, ' ')
+  .toLowerCase()
+  .replace(/\b[a-z]/g, letter => letter.toUpperCase());
+
 // ──────────────────────────────────────────
 // JWT AUTHENTICATION MIDDLEWARES
 // ──────────────────────────────────────────
@@ -782,7 +788,7 @@ const validatePassword = (pwd) => {
 
 app.post('/api/auth/register', async (req, res, next) => {
   try {
-    const name = sanitizeInput(req.body.name);
+    const name = titleCaseName(sanitizeInput(req.body.fullName || req.body.name));
     const email = sanitizeInput(req.body.email).toLowerCase();
     const password = sanitizeInput(req.body.password);
     const company = sanitizeInput(req.body.company);
@@ -805,6 +811,7 @@ app.post('/api/auth/register', async (req, res, next) => {
 
     const userData = {
       id: Date.now().toString(),
+      fullName: name,
       name,
       email,
       company,
@@ -861,6 +868,7 @@ app.post('/api/auth/register', async (req, res, next) => {
         rotated: false,
         createdAt: new Date().toISOString()
       });
+
     } else {
       inMemoryRefreshTokens.push({
         tokenHash: refreshTokenHash,
@@ -894,6 +902,43 @@ app.post('/api/auth/register', async (req, res, next) => {
         createdAt: userData.createdAt || ''
       }
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/api/auth/firebase', authenticateToken, async (req, res, next) => {
+  try {
+    const authHeader = req.headers['authorization'];
+    const token = authHeader && authHeader.split(' ')[1];
+    if (!token || !admin || admin.apps.length === 0) {
+      return res.status(401).json({ message: 'Firebase ID token is required.' });
+    }
+    const decoded = await admin.auth().verifyIdToken(token);
+    const fullName = titleCaseName(decoded.name || decoded.email?.split('@')[0]);
+    const email = String(decoded.email || req.body.email || '').toLowerCase().trim();
+    const photoURL = decoded.picture || req.body.avatar || '';
+    const profile = {
+      id: decoded.uid,
+      uid: decoded.uid,
+      fullName,
+      name: fullName,
+      email,
+      photoURL,
+      avatar: photoURL,
+      provider: 'google',
+      role: 'user',
+      createdAt: new Date().toISOString()
+    };
+
+    if (db) {
+      await db.collection('users').doc(decoded.uid).set(profile, { merge: true });
+    } else {
+      const existing = inMemoryUsers.find(u => u.id === decoded.uid);
+      if (existing) Object.assign(existing, profile);
+      else inMemoryUsers.push(profile);
+    }
+    res.json({ user: profile });
   } catch (error) {
     next(error);
   }
@@ -1350,6 +1395,7 @@ async function handleSocialUser(profile, providerName, refreshTokenToStore = '')
       const id = Date.now().toString();
       foundUser = {
         id,
+        fullName: name,
         name,
         email,
         role: 'user',
@@ -1807,13 +1853,13 @@ app.get('/api/auth/me', authenticateToken, async (req, res, next) => {
 
 app.put('/api/auth/profile', authenticateToken, async (req, res, next) => {
   try {
-    const name = sanitizeInput(req.body.name);
+    const name = titleCaseName(sanitizeInput(req.body.fullName || req.body.name));
     const company = sanitizeInput(req.body.company);
     const photoURL = req.body.photoURL ? String(req.body.photoURL) : undefined;
 
     if (!name) return res.status(400).json({ message: 'Name is required.' });
 
-    const updates = { name, company, updatedAt: new Date().toISOString() };
+    const updates = { fullName: name, name, company, updatedAt: new Date().toISOString() };
     if (photoURL !== undefined) {
       updates.photoURL = photoURL;
     }
@@ -1826,6 +1872,23 @@ app.put('/api/auth/profile', authenticateToken, async (req, res, next) => {
     }
 
     logStructured('INFO', 'PROFILE_UPDATED', { userId: req.user.id });
+    res.json({ message: 'Profile updated successfully', user: { ...req.user, ...updates } });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.patch('/api/user/profile', authenticateToken, async (req, res, next) => {
+  try {
+    const fullName = titleCaseName(sanitizeInput(req.body.fullName));
+    if (!fullName) return res.status(400).json({ message: 'Full name is required.' });
+    const updates = { fullName, name: fullName, updatedAt: new Date().toISOString() };
+    if (db) {
+      await db.collection('users').doc(req.user.id).update(updates);
+    } else {
+      const found = inMemoryUsers.find(u => u.id === req.user.id);
+      if (found) Object.assign(found, updates);
+    }
     res.json({ message: 'Profile updated successfully', user: { ...req.user, ...updates } });
   } catch (error) {
     next(error);
